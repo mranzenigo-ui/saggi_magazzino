@@ -4900,7 +4900,15 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
     };
     const isbnClean = (v) => (typeof v === 'number' ? String(Math.round(v)) : cellStr(v).replace(/^(isbn|ean)[:\s-]*/i, '').replace(/[\s'-]/g, '').replace(/\.0+$/, ''));
     const isbnLike = (v) => (typeof v === 'number' ? Number.isInteger(v) && v >= 1e8 && v < 1e14 : /^\d{9,14}$/.test(isbnClean(v)) || /^\d{9}[\dXx]$/.test(isbnClean(v)));
-    const toNum = (v) => { if (v === '' || v == null) return null; const n = Number(String(v).replace(',', '.')); return isFinite(n) ? n : null; };
+    const toNum = (v) => {
+      if (v === '' || v == null) return null;
+      if (typeof v === 'number') return isFinite(v) ? v : null;
+      let t = String(v).trim().replace(/\s/g, '');
+      if (!t) return null;
+      if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');   // 1.250 oppure 1.250,5 (formato italiano)
+      else t = t.replace(',', '.');
+      const n = Number(t); return isFinite(n) ? n : null;
+    };
 
     // ricerca: titolo oppure codice (anche parziale, con o senza trattini; ISBN-10 e ISBN-13 combaciano)
     const digitsOnly = (x) => String(x == null ? '' : x).replace(/[^0-9Xx]/g, '').toUpperCase();
@@ -5124,7 +5132,21 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       if (hdr === -1) { const first = table.findIndex((r) => r.some(isbnLike)); if (first > 0) { hdr = first - 1; start = first; } }
       const ncols = table.reduce((m, r) => Math.max(m, r.length), 1);
       const map = { codice: -1, isbn: -1, ean: -1, titolo: -1, atteso: -1 };
-      if (hdr >= 0) table[hdr].forEach((h, i) => { const r = roleOf(h); if (r && map[r] === -1) map[r] = i; });
+      const altAtt = [];
+      if (hdr >= 0) {
+        let bestPrio = 0;
+        table[hdr].forEach((h, i) => {
+          const r = roleOf(h);
+          if (!r) return;
+          if (r === 'atteso') {                                   // più colonne di quantità: vince "giacenza/disponibile/esistenza" su "quantità/copie"
+            const n = cellStr(h).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+            const pr = /giacenz|disponib|esistenz|stock|saldo/.test(n) ? 2 : 1;
+            if (map.atteso === -1) { map.atteso = i; bestPrio = pr; }
+            else if (pr > bestPrio) { altAtt.push(map.atteso); map.atteso = i; bestPrio = pr; }
+            else altAtt.push(i);
+          } else if (map[r] === -1) map[r] = i;
+        });
+      }
       const data = table.slice(start);
       const vals = (i) => data.map((r) => r[i]).filter((v) => cellStr(v) !== '');
       const free = () => [...Array(ncols).keys()].filter((i) => !Object.values(map).includes(i));
@@ -5135,19 +5157,20 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         map[role] = best;
       });
       if (map.atteso === -1) {
-        const cand = free().filter((i) => { const v = vals(i); return v.length && v.every((x) => { const n = toNum(x); return n !== null && n >= 0 && n <= 99999 && !isbnLike(x); }); });
-        if (cand.length) map.atteso = cand[cand.length - 1];
+        // senza intestazione: la colonna delle copie ha solo numeri INTERI (i prezzi hanno i decimali)
+        const cand = free().filter((i) => { const v = vals(i); return v.length && v.every((x) => { const n = toNum(x); return n !== null && n >= 0 && Number.isInteger(n) && n <= 99999 && !isbnLike(x); }); });
+        if (cand.length) map.atteso = cand[0];
       }
       if (map.titolo === -1) {
         let best = -1, bl = 0;
         free().forEach((i) => { const v = vals(i).filter((x) => typeof x !== 'number' && !isbnLike(x)); if (!v.length) return; const avg = v.reduce((s, x) => s + cellStr(x).length, 0) / v.length; if (avg > bl) { bl = avg; best = i; } });
         map.titolo = best;
       }
-      return { map, hdr, start, ncols };
+      return { map, hdr, start, ncols, altAtt };
     }
-    function buildItems(table, start, map) {
+    function buildItems(table, start, map, sumDup) {
       const out = new Map();
-      const rep = { total: 0, merged: 0, noCode: 0, empty: [] };
+      const rep = { total: 0, merged: 0, noCode: 0, empty: [], dec: 0, badAtt: [] };
       table.slice(start).forEach((r) => {
         rep.total++;
         const c1 = map.codice >= 0 ? isbnClean(r[map.codice]) : '';
@@ -5155,11 +5178,12 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         const eanRaw = map.ean >= 0 ? isbnClean(r[map.ean]) : '';
         const titolo = map.titolo >= 0 ? cellStr(r[map.titolo]) : '';
         const atteso = map.atteso >= 0 ? toNum(r[map.atteso]) : null;
+        if (map.atteso >= 0) { if (atteso === null && cellStr(r[map.atteso]) !== '') rep.badAtt.push(r.n || rep.total); else if (atteso !== null && !Number.isInteger(atteso)) rep.dec++; }
         if (!c1 && !isb && !eanRaw && !titolo) { rep.empty.push(r.n || rep.total); return; }
         const all = [c1, isb, eanRaw].filter(Boolean);
         const codice = all[0] || '';
         const key = canon(codice) || 't:' + plain(titolo);
-        if (out.has(key)) { const o = out.get(key); rep.merged++; if (atteso !== null) o.atteso = (toNum(o.atteso) || 0) + atteso; return; }
+        if (out.has(key)) { const o = out.get(key); rep.merged++; if (sumDup !== false && atteso !== null) o.atteso = (toNum(o.atteso) || 0) + atteso; return; }
         if (!canon(codice)) rep.noCode++;
         // il primo codice trovato resta "codice"; ISBN ed EAN diversi vengono tenuti a parte: si cerca su tutti e tre
         const eanV = eanRaw && canon(eanRaw) !== canon(codice) ? eanRaw : '';
@@ -5189,7 +5213,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       return { kept, orphans, added, total: next.length };
     }
     function showMapping(g, sheets, fileName) {
-      let sel = 0, tbl, am, map, startIdx;
+      let sel = sheets.reduce((b, s, k) => (s.table.length > sheets[b].table.length ? k : b), 0), tbl, am, map, startIdx, sumDup = true;   // parte dal foglio con più righe
       const ov = document.createElement('div');
       ov.className = 'fixed inset-0 z-[9999] bg-slate-900/60 flex items-center justify-center p-3';
       document.body.appendChild(ov);
@@ -5200,9 +5224,13 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       const opts = (cur) => '<option value="-1">(nessuna)</option>' + [...Array(am.ncols).keys()].map((i) => `<option value="${i}" ${i === cur ? 'selected' : ''}>${label(i)}</option>`).join('');
       const sc = 'w-full px-2 py-2 border border-slate-300 rounded-xl text-xs bg-white';
       const render2 = () => {
-        const res = buildItems(tbl, startIdx, map), first = tbl[startIdx];
+        const res = buildItems(tbl, startIdx, map, sumDup), first = tbl[startIdx];
         const lines = [`Righe lette: <b>${res.total}</b> &middot; titoli: <b>${res.list.length}</b>`];
-        if (res.merged) lines.push(`Righe unite per codice uguale: <b>${res.merged}</b>`);
+        if (res.merged) lines.push(`Righe con lo stesso codice: <b>${res.merged}</b> (${sumDup ? 'copie sommate' : 'tenuta la prima riga'})`);
+        if (map.atteso < 0) lines.push('<span class="text-amber-700">Nessuna colonna scelta per le copie attese: i libri verranno importati senza quantità attesa.</span>');
+        if (res.dec) lines.push(`<span class="text-red-600">Attenzione: ${res.dec} valori di "Copie attese" non sono interi (sembrano prezzi): controlla la colonna scelta.</span>`);
+        if (res.badAtt.length) lines.push(`<span class="text-red-600">Valori non leggibili come numero in "Copie attese": righe ${res.badAtt.slice(0, 10).join(', ')}</span>`);
+        if (am.altAtt && am.altAtt.length && map.atteso === am.map.atteso) lines.push(`<span class="text-amber-700">Ci sono altre colonne di quantità (${am.altAtt.map(colLetter).join(', ')}): ho scelto ${colLetter(map.atteso)}, controlla che sia quella giusta.</span>`);
         if (res.empty.length) lines.push(`<span class="text-red-600">Righe vuote saltate: ${res.empty.length} (righe ${res.empty.slice(0, 10).join(', ')})</span>`);
         if (res.noCode) lines.push(`<span class="text-red-600">Senza codice né EAN: ${res.noCode}</span>`);
         lines.push(`Conteggi già fatti: <b>restano</b> (abbinati per codice o EAN)`);
@@ -5217,6 +5245,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
             <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Copie attese</label><select data-f="atteso" class="${sc}">${opts(map.atteso)}</select></div>
             <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Prima riga dati</label><input data-f="start" type="number" min="1" value="${first ? first.n : ''}" class="${sc}"></div>
           </div>
+          <label class="flex items-center gap-2 text-[11px] font-semibold text-slate-700"><input type="checkbox" data-f="sum" ${sumDup ? 'checked' : ''} class="rounded"> Somma le copie delle righe con lo stesso codice (toglila se nel file lo stesso libro è ripetuto)</label>
           <div class="text-[11px] space-y-0.5 bg-slate-50 border border-slate-200 rounded-xl p-2.5">${lines.map((l) => `<div>${l}</div>`).join('')}</div>
           <div class="overflow-auto max-h-48 border border-slate-200 rounded-xl"><table class="w-full text-xs"><thead><tr class="bg-slate-50 text-[10px] uppercase text-slate-500 sticky top-0"><th class="px-2 py-1.5 text-left">Codice</th><th class="px-2 py-1.5 text-left">ISBN / EAN</th><th class="px-2 py-1.5 text-left">Titolo</th><th class="px-2 py-1.5">Attese</th></tr></thead><tbody>
             ${res.list.slice(0, 40).map((r) => `<tr class="border-t border-slate-100"><td class="px-2 py-1 font-mono-code">${esc(r.codice)}</td><td class="px-2 py-1 font-mono-code">${esc([r.isbn, r.ean].filter(Boolean).join(' / '))}</td><td class="px-2 py-1">${esc(r.titolo)}</td><td class="px-2 py-1 text-center font-bold">${r.atteso === null ? '' : r.atteso}</td></tr>`).join('')}</tbody></table></div>
@@ -5229,6 +5258,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         const f = e.target.getAttribute && e.target.getAttribute('data-f');
         if (!f) return;
         if (f === 'sheet') { sel = Number(e.target.value); loadSel(); }
+        else if (f === 'sum') sumDup = e.target.checked;
         else if (f === 'start') { const v = Number(e.target.value); const k = tbl.findIndex((r) => r.n >= v); startIdx = k === -1 ? tbl.length : k; }
         else map[f] = Number(e.target.value);
         render2();
@@ -5237,7 +5267,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         const k = e.target.getAttribute && e.target.getAttribute('data-k');
         if (k === 'no' || e.target === ov) { document.body.removeChild(ov); return; }
         if (k !== 'ok') return;
-        const res = buildItems(tbl, startIdx, map);
+        const res = buildItems(tbl, startIdx, map, sumDup);
         document.body.removeChild(ov);
         if (!res.list.length) { say('Nessuna riga valida con la scelta fatta.', false); return; }
         const r = mergeIntoGroup(g, res.list, fileName);
