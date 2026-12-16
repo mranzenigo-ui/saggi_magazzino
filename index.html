@@ -972,11 +972,13 @@
           </div>
           <div id="invCamBox" class="hidden space-y-2 border border-slate-200 rounded-xl p-3 bg-slate-50">
             <div id="invCamView"></div>
+            <div id="invCamFound" class="hidden"></div>
             <div class="flex items-center justify-between gap-2">
               <div id="invCamInfo" class="text-[11px] font-semibold text-slate-600"></div>
               <button type="button" id="invCamStop" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-800 text-white">Chiudi fotocamera</button>
             </div>
             <div class="flex flex-wrap gap-4 text-[11px] font-semibold text-slate-600">
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="invCamAsk" checked class="rounded"> Chiedi la quantità dopo la lettura</label>
               <label class="flex items-center gap-1.5"><input type="checkbox" id="invCamSound" checked class="rounded"> Suono</label>
               <label class="flex items-center gap-1.5"><input type="checkbox" id="invCamVoice" class="rounded"> Voce (dice "ok", "in più" o "non in elenco")</label>
             </div>
@@ -5377,20 +5379,20 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         const t = camAudio.currentTime + start; o.start(t); o.stop(t + dur);
       } catch (e) {}
     }
-    function camFeedback(kind, text) {
-      if ($('invCamSound').checked) {
+    function camFeedback(kind, text, quiet) {
+      if (!quiet && $('invCamSound').checked) {
         if (kind === 'ok') { camTone(880, 0, 0.09); camTone(1175, 0.11, 0.12); }          // due note alte: libro riconosciuto
         else if (kind === 'over') { camTone(520, 0, 0.12); camTone(520, 0.17, 0.12); }    // due note medie: copie in più
         else camTone(260, 0, 0.35);                                                      // nota bassa lunga: non in elenco
       }
-      try { if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 70 : [90, 60, 90]); } catch (e) {}
+      try { if (!quiet && navigator.vibrate) navigator.vibrate(kind === 'ok' ? 70 : [90, 60, 90]); } catch (e) {}
       const f = $('invCamFlash');
       if (f) {
         f.textContent = text;
         f.className = 'absolute inset-x-0 bottom-0 m-2 rounded-xl px-3 py-2 text-center text-sm font-bold text-white shadow-lg ' + (kind === 'ok' ? 'bg-emerald-600' : kind === 'over' ? 'bg-amber-500' : 'bg-red-600');
         clearTimeout(camFlashT); camFlashT = setTimeout(() => { f.className = 'hidden'; }, 1600);
       }
-      if ($('invCamVoice').checked && window.speechSynthesis) {
+      if (!quiet && $('invCamVoice').checked && window.speechSynthesis) {
         try { window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(kind === 'ok' ? 'ok' : kind === 'over' ? 'in più' : 'non in elenco'); u.lang = 'it-IT'; window.speechSynthesis.speak(u); } catch (e) {}
       }
     }
@@ -5412,17 +5414,78 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       camFeedback(kind, kind === 'unk' ? `Non in elenco: ${label}` : `${kind === 'over' ? 'In più! ' : '\u2713 '}${label} - ${c}${att !== null ? ' / ' + att : ''}`);
     }
     // un libro si conta quando la lettura è confermata (2 letture ravvicinate) e di nuovo solo dopo che è uscito dall'inquadratura
+    let camPaused = false, camPending = null;
     function camSee(raw) {
       const v = String(raw == null ? '' : raw).trim();
       if (!v || !canon(v)) return;
       const now = Date.now();
       let s = camState.get(v);
+      if (camPaused) { if (s) s.last = now; return; }                   // mentre inserisci la quantità, la fotocamera non legge altri libri
       if (!s || now - s.last > 1200) s = { n: 0, last: now, counted: false };
       s.n++; s.last = now; camState.set(v, s);
-      if (!s.counted && s.n >= 2) { s.counted = true; camCount(v); }
+      if (!s.counted && s.n >= 2) { s.counted = true; if ($('invCamAsk').checked) camAsk(v); else camCount(v); }
     }
+
+    // ---- la fotocamera legge il codice e trova il libro; la quantità la scrivi tu ----
+    function applyQty(v, qty, replace) {
+      const order = inv.active === 'A' ? ['A', 'B'] : ['B', 'A'];
+      for (const g of order) {
+        const it = find(g, v);
+        if (!it) continue;
+        inv.active = g;
+        it.contati = replace ? qty : (Number(it.contati) || 0) + qty;
+        it.ts = Date.now();
+        const att = toNum(it.atteso), over = att !== null && it.contati > att;
+        say(`${it.titolo || it.codice}: ${it.contati}${att !== null ? ' / ' + att : ''}${over ? ' - in più!' : ''}`, !over);
+        save(); afterCount(); render();
+        camFeedback(over ? 'over' : 'ok', `${over ? 'In più! ' : '\u2713 '}${it.titolo || it.codice} - ${it.contati}${att !== null ? ' / ' + att : ''}`, true);
+        return it;
+      }
+      countCode(v, Math.max(1, qty));                                   // codice non in elenco: viene aggiunto
+      return find(inv.active, v);
+    }
+    function camCloseFound() {
+      camPaused = false; camPending = null;
+      const b = $('invCamFound'); if (b) { b.className = 'hidden'; b.innerHTML = ''; }
+    }
+    function camAsk(v) {
+      const known = camKnown(v);
+      if (!known && !/^\d{8,14}$/.test(isbnClean(v))) return;               // lettura dubbia
+      const order = inv.active === 'A' ? ['A', 'B'] : ['B', 'A'];
+      let it = null, g = null;
+      for (const x of order) { const f = find(x, v); if (f) { it = f; g = x; break; } }
+      camPaused = true; camPending = { v, known };
+      camFeedback(known ? 'ok' : 'unk', known ? `Trovato: ${it.titolo || it.codice}` : `Non in elenco: ${v}`);
+      const att = it ? toNum(it.atteso) : null, c = it ? (Number(it.contati) || 0) : 0;
+      const box = $('invCamFound');
+      box.className = 'border border-rose-300 bg-white rounded-xl p-3 space-y-2';
+      box.innerHTML = `
+        <div class="text-sm font-bold text-slate-900 break-words">${known ? (esc(it.titolo) || '(senza titolo)') : 'Codice non in elenco'}</div>
+        <div class="text-[10px] font-mono-code text-slate-500">${known ? codesLine(it) : esc(v)}${known && g !== inv.active ? ' &middot; ' + esc(nameOf(g)) : ''}</div>
+        <div class="text-xs font-semibold text-slate-600">${known ? `Già contati: <b>${c}</b>${att !== null ? ' su ' + att + ' attesi' : ''}` : 'Verrà aggiunto come "non in elenco" nel gruppo ' + esc(nameOf(inv.active))}</div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="invCamQty" type="number" min="0" value="1" inputmode="numeric" class="w-24 px-2 py-2 border border-slate-300 rounded-xl text-lg font-bold text-center bg-white">
+          <select id="invCamQtyMode" class="px-2 py-2 border border-slate-300 rounded-xl text-xs bg-white font-semibold"><option value="add">Aggiungi alle contate</option><option value="set">Totale contato</option></select>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" data-k="cancel" class="w-1/3 text-xs font-semibold text-slate-600 py-2.5 rounded-xl border border-slate-200">Annulla</button>
+          <button type="button" data-k="ok" class="w-2/3 bg-rose-600 text-white font-bold py-2.5 rounded-xl text-xs">Conferma</button>
+        </div>`;
+      const q = $('invCamQty'); if (q) { q.focus(); if (q.select) q.select(); }
+    }
+    function camConfirm() {
+      const p = camPending; if (!p) return;
+      const qty = Math.max(0, parseInt($('invCamQty').value, 10) || 0);
+      const replace = $('invCamQtyMode').value === 'set';
+      if (qty === 0 && !replace) { camCloseFound(); return; }
+      const it = applyQty(p.v, qty, replace);
+      camN++; if (!p.known) camUnk++;
+      $('invCamInfo').textContent = `Registrati: ${camN}${camUnk ? ' (' + camUnk + ' non in elenco)' : ''} - ultimo: ${(it && it.titolo) || p.v}`;
+      camCloseFound();
+    }
+
     async function camStop() {
-      camOn = false; camRun++;
+      camOn = false; camRun++; camCloseFound();
       if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
       if (camH5) { try { await camH5.stop(); camH5.clear(); } catch (e) {} camH5 = null; }
       if (camAudio) { try { camAudio.close(); } catch (e) {} camAudio = null; }
@@ -5537,6 +5600,16 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       $('invAdd').addEventListener('click', submit);
       $('invCam').addEventListener('click', camStart);
       $('invCamStop').addEventListener('click', camStop);
+      $('invCamFound').addEventListener('click', (e) => {
+        const b = e.target.closest ? e.target.closest('button') : null;
+        if (!b) return;
+        const k = b.getAttribute('data-k');
+        if (k === 'ok') camConfirm(); else if (k === 'cancel') camCloseFound();
+      });
+      $('invCamFound').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.target.id === 'invCamQty') { e.preventDefault(); camConfirm(); }
+        else if (e.key === 'Escape') camCloseFound();
+      });
       document.addEventListener('visibilitychange', () => { if (document.hidden) camStop(); });
       $('invSug').addEventListener('click', (e) => { const b = e.target.closest ? e.target.closest('button[data-sug]') : null; if (b) pickSug(Number(b.getAttribute('data-sug'))); });
       $('invImportBtn').addEventListener('click', () => $('invFile').click());
