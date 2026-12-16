@@ -976,6 +976,10 @@
               <div id="invCamInfo" class="text-[11px] font-semibold text-slate-600"></div>
               <button type="button" id="invCamStop" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-800 text-white">Chiudi fotocamera</button>
             </div>
+            <div class="flex flex-wrap gap-4 text-[11px] font-semibold text-slate-600">
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="invCamSound" checked class="rounded"> Suono</label>
+              <label class="flex items-center gap-1.5"><input type="checkbox" id="invCamVoice" class="rounded"> Voce (dice "ok", "in più" o "non in elenco")</label>
+            </div>
           </div>
           <div id="invSug" class="hidden border border-rose-200 rounded-xl bg-white shadow-sm max-h-64 overflow-y-auto"></div>
           <div id="invMsg" class="text-[11px] font-semibold min-h-[1rem]"></div>
@@ -4937,6 +4941,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
     }
     const say = (t, ok) => { const m = $('invMsg'); if (!m) return; m.textContent = t; m.className = 'text-[11px] font-semibold min-h-[1rem] ' + (ok ? 'text-emerald-600' : 'text-red-600'); };
     function beep(ok) {
+      if (camOn) return;   // con la fotocamera accesa l'avviso lo gestisce la fotocamera
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
         const ctx = new AC(), osc = ctx.createOscillator();
@@ -5359,13 +5364,52 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
     const camState = new Map();      // codice -> { n, last, counted }
     const camKnown = (v) => !!(find('A', v) || find('B', v));
     function camLabel() { const b = $('invCam'); if (b) b.innerHTML = camOn ? '<i class="fa-solid fa-camera"></i> Chiudi fotocamera' : '<i class="fa-solid fa-camera"></i> Fotocamera'; }
+    // ---- avviso quando la fotocamera legge un codice: suono, vibrazione, scritta sull'immagine (e voce, se attiva) ----
+    let camAudio = null, camFlashT = null;
+    function camInitAudio() {
+      try { const AC = window.AudioContext || window.webkitAudioContext; if (AC && !camAudio) { camAudio = new AC(); if (camAudio.resume) camAudio.resume(); } } catch (e) {}
+    }
+    function camTone(freq, start, dur) {
+      if (!camAudio) return;
+      try {
+        const o = camAudio.createOscillator(), g = camAudio.createGain();
+        o.frequency.value = freq; g.gain.value = 0.25; o.connect(g); g.connect(camAudio.destination);
+        const t = camAudio.currentTime + start; o.start(t); o.stop(t + dur);
+      } catch (e) {}
+    }
+    function camFeedback(kind, text) {
+      if ($('invCamSound').checked) {
+        if (kind === 'ok') { camTone(880, 0, 0.09); camTone(1175, 0.11, 0.12); }          // due note alte: libro riconosciuto
+        else if (kind === 'over') { camTone(520, 0, 0.12); camTone(520, 0.17, 0.12); }    // due note medie: copie in più
+        else camTone(260, 0, 0.35);                                                      // nota bassa lunga: non in elenco
+      }
+      try { if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 70 : [90, 60, 90]); } catch (e) {}
+      const f = $('invCamFlash');
+      if (f) {
+        f.textContent = text;
+        f.className = 'absolute inset-x-0 bottom-0 m-2 rounded-xl px-3 py-2 text-center text-sm font-bold text-white shadow-lg ' + (kind === 'ok' ? 'bg-emerald-600' : kind === 'over' ? 'bg-amber-500' : 'bg-red-600');
+        clearTimeout(camFlashT); camFlashT = setTimeout(() => { f.className = 'hidden'; }, 1600);
+      }
+      if ($('invCamVoice').checked && window.speechSynthesis) {
+        try { window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(kind === 'ok' ? 'ok' : kind === 'over' ? 'in più' : 'non in elenco'); u.lang = 'it-IT'; window.speechSynthesis.speak(u); } catch (e) {}
+      }
+    }
+    function camSetView(html) {
+      const v = $('invCamView');
+      v.className = 'relative';
+      v.innerHTML = html + '<div id="invCamFlash" class="hidden"></div>';
+    }
     function camCount(v) {
       const known = camKnown(v);
       if (!known && !/^\d{8,14}$/.test(isbnClean(v))) return;               // lettura dubbia: non crea righe "non in elenco"
       countCode(v, 1);
       camN++; if (!known) camUnk++;
       const it = find(inv.active, v);
-      $('invCamInfo').textContent = `Letti: ${camN}${camUnk ? ' (' + camUnk + ' non in elenco)' : ''} - ultimo: ${(it && it.titolo) || v}`;
+      const att = it ? toNum(it.atteso) : null, c = it ? (Number(it.contati) || 0) : 0;
+      const kind = !known ? 'unk' : (att !== null && c > att ? 'over' : 'ok');
+      const label = (it && it.titolo) || v;
+      $('invCamInfo').textContent = `Letti: ${camN}${camUnk ? ' (' + camUnk + ' non in elenco)' : ''} - ultimo: ${label}`;
+      camFeedback(kind, kind === 'unk' ? `Non in elenco: ${label}` : `${kind === 'over' ? 'In più! ' : '\u2713 '}${label} - ${c}${att !== null ? ' / ' + att : ''}`);
     }
     // un libro si conta quando la lettura è confermata (2 letture ravvicinate) e di nuovo solo dopo che è uscito dall'inquadratura
     function camSee(raw) {
@@ -5381,6 +5425,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       camOn = false; camRun++;
       if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
       if (camH5) { try { await camH5.stop(); camH5.clear(); } catch (e) {} camH5 = null; }
+      if (camAudio) { try { camAudio.close(); } catch (e) {} camAudio = null; }
       const v = $('invCamView'); if (v) v.innerHTML = '';
       const b = $('invCamBox'); if (b) b.classList.add('hidden');
       camLabel();
@@ -5398,7 +5443,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
     async function camStart() {
       if (camOn) { await camStop(); return; }
       camOn = true; const run = ++camRun; camN = 0; camUnk = 0; camState.clear();
-      camLabel();
+      camLabel(); camInitAudio();
       $('invCamBox').classList.remove('hidden');
       $('invCamInfo').textContent = 'Avvio fotocamera...';
       let nativeOk = false;
@@ -5407,7 +5452,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
           const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
           if (run !== camRun) { stream.getTracks().forEach((t) => t.stop()); return; }
           camStream = stream;
-          $('invCamView').innerHTML = '<video id="invVideo" playsinline muted class="w-full rounded-xl bg-black max-h-64 object-cover"></video>';
+          camSetView('<video id="invVideo" playsinline muted class="w-full rounded-xl bg-black max-h-64 object-cover"></video>');
           const video = $('invVideo'); video.srcObject = stream; await video.play();
           const det = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
           $('invCamInfo').textContent = 'Inquadra uno o più barcode.';
@@ -5425,7 +5470,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       try { await loadH5(); }
       catch (e) { await camStop(); say('Lettura con la fotocamera non disponibile: serve internet per caricare il lettore e una pagina HTTPS. Usa lo scanner o digita il codice.', false); return; }
       if (run !== camRun) return;
-      $('invCamView').innerHTML = '<div id="invReader" class="w-full"></div>';
+      camSetView('<div id="invReader" class="w-full"></div>');
       try {
         const F = window.Html5QrcodeSupportedFormats;
         camH5 = new window.Html5Qrcode('invReader', { formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128], useBarCodeDetectorIfSupported: true, verbose: false });
