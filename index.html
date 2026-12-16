@@ -5114,7 +5114,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         + (!rows.length ? '<div class="text-xs text-slate-400 text-center py-6">Nessun libro con questo filtro.</div>' : '');
     }
 
-    // ---------- importazione Excel (con scelta colonne) ----------
+    // ---------- importazione Excel (tutte le righe selezionabili dall'utente) ----------
     const roleOf = (h) => {
       const t = cellStr(h);
       if (!t || t.length > 30) return null;
@@ -5126,154 +5126,329 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       if (/giacenz|quant|^qta|disponib|saldo|esistenz|stock|copie|pezzi/.test(n)) return 'atteso';
       return null;
     };
+
     function autoMap(table) {
       let hdr = -1, start = 0;
-      for (let i = 0; i < Math.min(15, table.length); i++) { if (table[i].filter((c) => roleOf(c)).length >= 2) { hdr = i; start = i + 1; break; } }
-      if (hdr === -1) { const first = table.findIndex((r) => r.some(isbnLike)); if (first > 0) { hdr = first - 1; start = first; } }
+      if (table.length > 0 && table[0].filter((c) => roleOf(c)).length >= 2) {
+        hdr = 0;
+        start = 1;
+      }
       const ncols = table.reduce((m, r) => Math.max(m, r.length), 1);
       const map = { codice: -1, isbn: -1, ean: -1, titolo: -1, atteso: -1 };
-      const altAtt = [];
+
       if (hdr >= 0) {
-        let bestPrio = 0;
         table[hdr].forEach((h, i) => {
           const r = roleOf(h);
-          if (!r) return;
-          if (r === 'atteso') {                                   // più colonne di quantità: vince "giacenza/disponibile/esistenza" su "quantità/copie"
-            const n = cellStr(h).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
-            const pr = /giacenz|disponib|esistenz|stock|saldo/.test(n) ? 2 : 1;
-            if (map.atteso === -1) { map.atteso = i; bestPrio = pr; }
-            else if (pr > bestPrio) { altAtt.push(map.atteso); map.atteso = i; bestPrio = pr; }
-            else altAtt.push(i);
-          } else if (map[r] === -1) map[r] = i;
+          if (r && map[r] === -1) map[r] = i;
         });
       }
+
       const data = table.slice(start);
       const vals = (i) => data.map((r) => r[i]).filter((v) => cellStr(v) !== '');
       const free = () => [...Array(ncols).keys()].filter((i) => !Object.values(map).includes(i));
+
       ['codice', 'isbn', 'ean'].forEach((role) => {
         if (map[role] !== -1) return;
-        let best = -1, bs = 0.6;
-        free().forEach((i) => { const v = vals(i); if (!v.length) return; const f = v.filter(isbnLike).length / v.length; if (f >= bs) { best = i; bs = f; } });
+        let best = -1, bs = 0.5;
+        free().forEach((i) => {
+          const v = vals(i);
+          if (!v.length) return;
+          const f = v.filter(isbnLike).length / v.length;
+          if (f >= bs) { best = i; bs = f; }
+        });
         map[role] = best;
       });
+
       if (map.atteso === -1) {
-        // senza intestazione: la colonna delle copie ha solo numeri INTERI (i prezzi hanno i decimali)
-        const cand = free().filter((i) => { const v = vals(i); return v.length && v.every((x) => { const n = toNum(x); return n !== null && n >= 0 && Number.isInteger(n) && n <= 99999 && !isbnLike(x); }); });
+        const cand = free().filter((i) => {
+          const v = vals(i);
+          return v.length && v.every((x) => {
+            const n = toNum(x);
+            return n !== null && n >= 0 && Number.isInteger(n) && n <= 99999 && !isbnLike(x);
+          });
+        });
         if (cand.length) map.atteso = cand[0];
       }
+
       if (map.titolo === -1) {
         let best = -1, bl = 0;
-        free().forEach((i) => { const v = vals(i).filter((x) => typeof x !== 'number' && !isbnLike(x)); if (!v.length) return; const avg = v.reduce((s, x) => s + cellStr(x).length, 0) / v.length; if (avg > bl) { bl = avg; best = i; } });
+        free().forEach((i) => {
+          const v = vals(i).filter((x) => !isbnLike(x) && toNum(x) === null);
+          if (!v.length) return;
+          const avg = v.reduce((s, x) => s + cellStr(x).length, 0) / v.length;
+          if (avg > bl) { bl = avg; best = i; }
+        });
         map.titolo = best;
       }
-      return { map, hdr, start, ncols, altAtt };
+
+      return { map, hdr, start, ncols };
     }
-    function buildItems(table, start, map, sumDup) {
-      const out = new Map();
-      const rep = { total: 0, merged: 0, noCode: 0, empty: [], dec: 0, badAtt: [] };
-      table.slice(start).forEach((r) => {
-        rep.total++;
+
+    function extractAllRows(table, start, map) {
+      const codeCounts = new Map();
+      const rows = table.slice(start).map((r, idx) => {
         const c1 = map.codice >= 0 ? isbnClean(r[map.codice]) : '';
         const isb = map.isbn >= 0 ? isbnClean(r[map.isbn]) : '';
         const eanRaw = map.ean >= 0 ? isbnClean(r[map.ean]) : '';
         const titolo = map.titolo >= 0 ? cellStr(r[map.titolo]) : '';
+        const attRaw = map.atteso >= 0 ? cellStr(r[map.atteso]) : '';
         const atteso = map.atteso >= 0 ? toNum(r[map.atteso]) : null;
-        if (map.atteso >= 0) { if (atteso === null && cellStr(r[map.atteso]) !== '') rep.badAtt.push(r.n || rep.total); else if (atteso !== null && !Number.isInteger(atteso)) rep.dec++; }
-        if (!c1 && !isb && !eanRaw && !titolo) { rep.empty.push(r.n || rep.total); return; }
+
         const all = [c1, isb, eanRaw].filter(Boolean);
         const codice = all[0] || '';
-        const key = canon(codice) || 't:' + plain(titolo);
-        if (out.has(key)) { const o = out.get(key); rep.merged++; if (sumDup !== false && atteso !== null) o.atteso = (toNum(o.atteso) || 0) + atteso; return; }
-        if (!canon(codice)) rep.noCode++;
-        // il primo codice trovato resta "codice"; ISBN ed EAN diversi vengono tenuti a parte: si cerca su tutti e tre
         const eanV = eanRaw && canon(eanRaw) !== canon(codice) ? eanRaw : '';
         const isbnV = isb && canon(isb) !== canon(codice) && canon(isb) !== canon(eanV) ? isb : '';
-        out.set(key, { codice, isbn: isbnV, ean: eanV, titolo, atteso, contati: 0 });
+        const key = canon(codice) || (titolo ? 't:' + plain(titolo) : '');
+
+        if (key) codeCounts.set(key, (codeCounts.get(key) || 0) + 1);
+
+        return {
+          uid: idx,
+          rowNum: r.n || (start + idx + 1),
+          codice,
+          isbn: isbnV,
+          ean: eanV,
+          titolo,
+          atteso,
+          attRaw,
+          key,
+          isEmpty: !codice && !isbnV && !eanV && !titolo,
+          noCode: !codice && !isbnV && !eanV && !!titolo,
+          badAtt: map.atteso >= 0 && attRaw !== '' && atteso === null
+        };
       });
-      rep.list = [...out.values()];
-      return rep;
+
+      rows.forEach((it) => {
+        it.isDup = it.key ? (codeCounts.get(it.key) || 0) > 1 : false;
+      });
+
+      return rows;
     }
+
     function mergeIntoGroup(g, items, fileName) {
       snapshot(`Prima di importare in ${nameOf(g)}`, false);
       const old = inv.groups[g];
       const oldIdx = idx[g];
       let kept = 0, orphans = 0, added = 0;
+
       const next = items.map((n) => {
         const m = [n.codice, n.isbn, n.ean].map((c) => oldIdx.get(canon(c))).find(Boolean);
-        if (m) { kept += Number(m.contati) > 0 ? 1 : 0; return Object.assign({}, n, { contati: Number(m.contati) || 0, ts: m.ts }); }
-        added++; return n;
+        if (m) {
+          kept += Number(m.contati) > 0 ? 1 : 0;
+          return Object.assign({}, n, { contati: Number(m.contati) || 0, ts: m.ts });
+        }
+        added++;
+        return n;
       });
+
       const used = new Set(next.flatMap((n) => [canon(n.codice), canon(n.isbn), canon(n.ean)]).filter(Boolean));
       old.forEach((o) => {
         const inNew = [canon(o.codice), canon(o.isbn), canon(o.ean)].some((k) => k && used.has(k));
-        if (!inNew && (Number(o.contati) > 0)) { orphans++; next.push(Object.assign({}, o, { extra: true })); }   // conteggi già fatti: non si perdono
+        if (!inNew && Number(o.contati) > 0) {
+          orphans++;
+          next.push(Object.assign({}, o, { extra: true }));
+        }
       });
-      inv.groups[g] = next; inv.files[g] = fileName || inv.files[g];
-      buildIdx(g); save(); render();
+
+      inv.groups[g] = next;
+      inv.files[g] = fileName || inv.files[g];
+      buildIdx(g);
+      save();
+      render();
       return { kept, orphans, added, total: next.length };
     }
+
     function showMapping(g, sheets, fileName) {
-      let sel = sheets.reduce((b, s, k) => (s.table.length > sheets[b].table.length ? k : b), 0), tbl, am, map, startIdx, sumDup = true;   // parte dal foglio con più righe
+      let sel = 0;
+      let tbl, am, map, startIdx;
+      let unchecked = new Set();
+      let viewFilter = 'all';
+
       const ov = document.createElement('div');
       ov.className = 'fixed inset-0 z-[9999] bg-slate-900/60 flex items-center justify-center p-3';
       document.body.appendChild(ov);
-      const loadSel = () => { tbl = sheets[sel].table; am = autoMap(tbl); map = Object.assign({}, am.map); startIdx = am.start; };
+
+      const loadSel = () => {
+        tbl = sheets[sel].table;
+        am = autoMap(tbl);
+        map = Object.assign({}, am.map);
+        startIdx = am.start;
+        unchecked.clear();
+        viewFilter = 'all';
+      };
       loadSel();
-      const colLetter = (i) => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
-      const label = (i) => { const h = am.hdr >= 0 && tbl[am.hdr] ? cellStr(tbl[am.hdr][i]) : ''; const ex = cellStr((tbl[startIdx] || [])[i]); return `${colLetter(i)} - ${esc((h || ex).slice(0, 26)) || '(vuota)'}`; };
-      const opts = (cur) => '<option value="-1">(nessuna)</option>' + [...Array(am.ncols).keys()].map((i) => `<option value="${i}" ${i === cur ? 'selected' : ''}>${label(i)}</option>`).join('');
+
+      const colLetter = (i) => {
+        let s = ''; i++;
+        while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); }
+        return s;
+      };
+      const label = (i) => {
+        const h = am.hdr >= 0 && tbl[am.hdr] ? cellStr(tbl[am.hdr][i]) : '';
+        const ex = cellStr((tbl[startIdx] || [])[i]);
+        return `${colLetter(i)} - ${esc((h || ex).slice(0, 26)) || '(vuota)'}`;
+      };
+      const opts = (cur) => '<option value="-1">(nessuna)</option>' +
+        [...Array(am.ncols).keys()].map((i) => `<option value="${i}" ${i === cur ? 'selected' : ''}>${label(i)}</option>`).join('');
       const sc = 'w-full px-2 py-2 border border-slate-300 rounded-xl text-xs bg-white';
+
       const render2 = () => {
-        const res = buildItems(tbl, startIdx, map, sumDup), first = tbl[startIdx];
-        const lines = [`Righe lette: <b>${res.total}</b> &middot; titoli: <b>${res.list.length}</b>`];
-        if (res.merged) lines.push(`Righe con lo stesso codice: <b>${res.merged}</b> (${sumDup ? 'copie sommate' : 'tenuta la prima riga'})`);
-        if (map.atteso < 0) lines.push('<span class="text-amber-700">Nessuna colonna scelta per le copie attese: i libri verranno importati senza quantità attesa.</span>');
-        if (res.dec) lines.push(`<span class="text-red-600">Attenzione: ${res.dec} valori di "Copie attese" non sono interi (sembrano prezzi): controlla la colonna scelta.</span>`);
-        if (res.badAtt.length) lines.push(`<span class="text-red-600">Valori non leggibili come numero in "Copie attese": righe ${res.badAtt.slice(0, 10).join(', ')}</span>`);
-        if (am.altAtt && am.altAtt.length && map.atteso === am.map.atteso) lines.push(`<span class="text-amber-700">Ci sono altre colonne di quantità (${am.altAtt.map(colLetter).join(', ')}): ho scelto ${colLetter(map.atteso)}, controlla che sia quella giusta.</span>`);
-        if (res.empty.length) lines.push(`<span class="text-red-600">Righe vuote saltate: ${res.empty.length} (righe ${res.empty.slice(0, 10).join(', ')})</span>`);
-        if (res.noCode) lines.push(`<span class="text-red-600">Senza codice né EAN: ${res.noCode}</span>`);
-        lines.push(`Conteggi già fatti: <b>restano</b> (abbinati per codice o EAN)`);
-        ov.innerHTML = `<div class="bg-white rounded-2xl shadow-xl max-w-2xl w-full p-4 space-y-3 max-h-[94vh] overflow-y-auto">
-          <h3 class="font-bold text-slate-900"><i class="fa-solid fa-file-import text-rose-600"></i> Importa in "${esc(nameOf(g))}"</h3>
-          ${sheets.length > 1 ? `<select data-f="sheet" class="${sc}">${sheets.map((s, k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(s.name)} (${s.table.length} righe)</option>`).join('')}</select>` : ''}
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        const allRows = extractAllRows(tbl, startIdx, map);
+        const selectedRows = allRows.filter((r) => !unchecked.has(r.uid));
+        const dupCount = allRows.filter((r) => r.isDup).length;
+        const noCodeCount = allRows.filter((r) => r.noCode).length;
+        const first = tbl[startIdx];
+
+        const visibleRows = allRows.filter((r) => {
+          if (viewFilter === 'dup') return r.isDup;
+          if (viewFilter === 'nocode') return r.noCode || r.isEmpty;
+          if (viewFilter === 'selected') return !unchecked.has(r.uid);
+          return true;
+        });
+
+        const fBtn = (id, txt) => `<button type="button" data-vf="${id}" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+          viewFilter === id ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-300'
+        }">${txt}</button>`;
+
+        ov.innerHTML = `<div class="bg-white rounded-2xl shadow-xl max-w-4xl w-full p-4 space-y-3 max-h-[94vh] flex flex-col">
+          <div class="flex items-center justify-between">
+            <h3 class="font-bold text-slate-900"><i class="fa-solid fa-file-import text-rose-600"></i> Revisione righe da importare in "${esc(nameOf(g))}"</h3>
+            <span class="text-xs font-bold bg-rose-100 text-rose-800 px-2.5 py-1 rounded-lg">Selezionate: ${selectedRows.length} / ${allRows.length}</span>
+          </div>
+
+          ${sheets.length > 1 ? `<div>
+            <label class="block text-[11px] font-bold text-slate-700 mb-1">Foglio Excel</label>
+            <select data-f="sheet" class="${sc}">${sheets.map((s, k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(s.name)} (${s.table.length} righe)</option>`).join('')}</select>
+          </div>` : ''}
+
+          <div class="grid grid-cols-2 sm:grid-cols-6 gap-2">
             <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Codice</label><select data-f="codice" class="${sc}">${opts(map.codice)}</select></div>
             <div><label class="block text-[11px] font-bold text-slate-700 mb-1">ISBN</label><select data-f="isbn" class="${sc}">${opts(map.isbn)}</select></div>
             <div><label class="block text-[11px] font-bold text-slate-700 mb-1">EAN</label><select data-f="ean" class="${sc}">${opts(map.ean)}</select></div>
             <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Titolo</label><select data-f="titolo" class="${sc}">${opts(map.titolo)}</select></div>
             <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Copie attese</label><select data-f="atteso" class="${sc}">${opts(map.atteso)}</select></div>
-            <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Prima riga dati</label><input data-f="start" type="number" min="1" value="${first ? first.n : ''}" class="${sc}"></div>
+            <div><label class="block text-[11px] font-bold text-slate-700 mb-1">Inizia da riga</label><input data-f="start" type="number" min="1" value="${first ? first.n : 1}" class="${sc}"></div>
           </div>
-          <label class="flex items-center gap-2 text-[11px] font-semibold text-slate-700"><input type="checkbox" data-f="sum" ${sumDup ? 'checked' : ''} class="rounded"> Somma le copie delle righe con lo stesso codice (toglila se nel file lo stesso libro è ripetuto)</label>
-          <div class="text-[11px] space-y-0.5 bg-slate-50 border border-slate-200 rounded-xl p-2.5">${lines.map((l) => `<div>${l}</div>`).join('')}</div>
-          <div class="overflow-auto max-h-48 border border-slate-200 rounded-xl"><table class="w-full text-xs"><thead><tr class="bg-slate-50 text-[10px] uppercase text-slate-500 sticky top-0"><th class="px-2 py-1.5 text-left">Codice</th><th class="px-2 py-1.5 text-left">ISBN / EAN</th><th class="px-2 py-1.5 text-left">Titolo</th><th class="px-2 py-1.5">Attese</th></tr></thead><tbody>
-            ${res.list.slice(0, 40).map((r) => `<tr class="border-t border-slate-100"><td class="px-2 py-1 font-mono-code">${esc(r.codice)}</td><td class="px-2 py-1 font-mono-code">${esc([r.isbn, r.ean].filter(Boolean).join(' / '))}</td><td class="px-2 py-1">${esc(r.titolo)}</td><td class="px-2 py-1 text-center font-bold">${r.atteso === null ? '' : r.atteso}</td></tr>`).join('')}</tbody></table></div>
-          <div class="flex gap-2"><button type="button" data-k="no" class="w-1/3 text-xs font-semibold text-slate-600 py-2.5 rounded-xl border border-slate-200">Annulla</button>
-            <button type="button" data-k="ok" class="w-2/3 bg-rose-600 text-white font-bold py-2.5 rounded-xl text-xs">Importa ${res.list.length} titoli</button></div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${fBtn('all', `Tutte (${allRows.length})`)}
+              ${fBtn('selected', `Spuntate (${selectedRows.length})`)}
+              ${dupCount ? fBtn('dup', `Codici ripetuti (${dupCount})`) : ''}
+              ${noCodeCount ? fBtn('nocode', `Senza codice (${noCodeCount})`) : ''}
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" data-k="selAll" class="text-[11px] font-bold text-emerald-700 hover:underline">Seleziona tutte</button>
+              <span class="text-slate-300">|</span>
+              <button type="button" data-k="deselAll" class="text-[11px] font-bold text-red-600 hover:underline">Deseleziona tutte</button>
+            </div>
+          </div>
+
+          <div class="overflow-auto flex-grow border border-slate-200 rounded-xl min-h-[14rem]">
+            <table class="w-full text-xs border-collapse">
+              <thead>
+                <tr class="bg-slate-100 text-[10px] uppercase text-slate-600 sticky top-0 z-10 border-b border-slate-200">
+                  <th class="px-2 py-2 text-center w-10">Sì</th>
+                  <th class="px-2 py-2 text-center w-12">Riga</th>
+                  <th class="px-2 py-2 text-left">Codice</th>
+                  <th class="px-2 py-2 text-left">ISBN / EAN</th>
+                  <th class="px-2 py-2 text-left">Titolo</th>
+                  <th class="px-2 py-2 text-center w-20">Attese</th>
+                  <th class="px-2 py-2 text-left w-28">Avvisi</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${visibleRows.map((r) => {
+                  const isChecked = !unchecked.has(r.uid);
+                  const rowBg = !isChecked ? 'bg-slate-50 opacity-50' : r.isDup ? 'bg-amber-50/70' : r.noCode ? 'bg-red-50/50' : '';
+                  const badges = [];
+                  if (r.isDup) badges.push('<span class="bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded text-[10px] font-bold">Ripetuto</span>');
+                  if (r.noCode) badges.push('<span class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded text-[10px] font-bold">No codice</span>');
+                  if (r.badAtt) badges.push('<span class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded text-[10px] font-bold">Qtà non num.</span>');
+                  return `<tr class="${rowBg} hover:bg-slate-100/70">
+                    <td class="px-2 py-1.5 text-center"><input type="checkbox" data-chk="${r.uid}" ${isChecked ? 'checked' : ''} class="w-4 h-4 accent-rose-600 cursor-pointer"></td>
+                    <td class="px-2 py-1.5 text-center font-mono-code text-[10px] text-slate-400">${r.rowNum}</td>
+                    <td class="px-2 py-1.5 font-mono-code font-bold text-slate-800">${esc(r.codice) || '-'}</td>
+                    <td class="px-2 py-1.5 font-mono-code text-slate-600">${esc([r.isbn, r.ean].filter(Boolean).join(' / ')) || '-'}</td>
+                    <td class="px-2 py-1.5 text-slate-900">${esc(r.titolo) || '<span class="text-slate-400">(vuoto)</span>'}</td>
+                    <td class="px-2 py-1.5 text-center font-bold">${r.atteso !== null ? r.atteso : (r.attRaw ? `<span class="text-red-600">${esc(r.attRaw)}</span>` : '-')}</td>
+                    <td class="px-2 py-1.5 space-x-1">${badges.join(' ') || '<span class="text-emerald-600 text-[10px] font-bold">OK</span>'}</td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="flex gap-2 pt-1">
+            <button type="button" data-k="no" class="w-1/3 text-xs font-semibold text-slate-600 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50">Annulla</button>
+            <button type="button" data-k="ok" class="w-2/3 bg-rose-600 hover:bg-rose-700 text-white font-bold py-2.5 rounded-xl text-xs shadow-sm">
+              Importa le ${selectedRows.length} righe selezionate
+            </button>
+          </div>
         </div>`;
       };
       render2();
+
       ov.addEventListener('change', (e) => {
+        if (e.target.hasAttribute('data-chk')) {
+          const uid = Number(e.target.getAttribute('data-chk'));
+          if (e.target.checked) unchecked.delete(uid);
+          else unchecked.add(uid);
+          render2();
+          return;
+        }
         const f = e.target.getAttribute && e.target.getAttribute('data-f');
         if (!f) return;
         if (f === 'sheet') { sel = Number(e.target.value); loadSel(); }
-        else if (f === 'sum') sumDup = e.target.checked;
-        else if (f === 'start') { const v = Number(e.target.value); const k = tbl.findIndex((r) => r.n >= v); startIdx = k === -1 ? tbl.length : k; }
-        else map[f] = Number(e.target.value);
+        else if (f === 'start') {
+          const v = Number(e.target.value);
+          const k = tbl.findIndex((r) => r.n >= v);
+          startIdx = k === -1 ? tbl.length : k;
+          unchecked.clear();
+        } else {
+          map[f] = Number(e.target.value);
+        }
         render2();
       });
+
       ov.addEventListener('click', (e) => {
-        const k = e.target.getAttribute && e.target.getAttribute('data-k');
-        if (k === 'no' || e.target === ov) { document.body.removeChild(ov); return; }
-        if (k !== 'ok') return;
-        const res = buildItems(tbl, startIdx, map, sumDup);
-        document.body.removeChild(ov);
-        if (!res.list.length) { say('Nessuna riga valida con la scelta fatta.', false); return; }
-        const r = mergeIntoGroup(g, res.list, fileName);
-        say(`Importati ${r.total} titoli in ${nameOf(g)}: ${r.added} nuovi, ${r.kept} con conteggio mantenuto` + (r.orphans ? `, ${r.orphans} con conteggio non più nel file (tenuti come "non in elenco")` : '') + '.', true);
+        const b = e.target.closest ? e.target.closest('button') : null;
+        if (e.target === ov) { document.body.removeChild(ov); return; }
+        if (!b) return;
+
+        if (b.hasAttribute('data-vf')) {
+          viewFilter = b.getAttribute('data-vf');
+          render2();
+          return;
+        }
+
+        const k = b.getAttribute('data-k');
+        if (k === 'no') { document.body.removeChild(ov); return; }
+        if (k === 'selAll') { unchecked.clear(); render2(); return; }
+        if (k === 'deselAll') {
+          extractAllRows(tbl, startIdx, map).forEach((r) => unchecked.add(r.uid));
+          render2();
+          return;
+        }
+        if (k === 'ok') {
+          const chosen = extractAllRows(tbl, startIdx, map)
+            .filter((r) => !unchecked.has(r.uid))
+            .map((r) => ({
+              codice: r.codice,
+              isbn: r.isbn,
+              ean: r.ean,
+              titolo: r.titolo,
+              atteso: r.atteso,
+              contati: 0
+            }));
+          document.body.removeChild(ov);
+          if (!chosen.length) { say('Nessuna riga selezionata per l\'importazione.', false); return; }
+          const r = mergeIntoGroup(g, chosen, fileName);
+          say(`Importate ${chosen.length} righe scelte da te in ${nameOf(g)} (${r.added} nuove, ${r.kept} con conteggio mantenuto).`, true);
+        }
       });
     }
+
     function importFile(file) {
       if (!file) return;
       if (typeof XLSX === 'undefined') { say('La libreria Excel non è stata caricata (serve internet). Salva il file come CSV e riprova.', false); return; }
@@ -5285,7 +5460,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
           wb.SheetNames.forEach((name) => {
             const ws = wb.Sheets[name];
             const off = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']).s.r : 0;
-            let t = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: true });
+            let t = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: true });
             t.forEach((r, i) => { r.n = off + i + 1; });
             t = t.filter((r) => Array.isArray(r) && r.some((c) => cellStr(c) !== ''));
             if (t.length) sheets.push({ name, table: t });
