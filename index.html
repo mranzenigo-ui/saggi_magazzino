@@ -5055,14 +5055,15 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       return c === att ? 'ok' : c < att ? 'less' : 'more';
     }
     function stats(g) {
-      let n = 0, counted = 0, copies = 0, att = 0, extra = 0, diff = 0;
+      let n = 0, counted = 0, copies = 0, att = 0, extra = 0, diff = 0, omaggi = 0;
       inv.groups[g].forEach((it) => {
         n++; const c = Number(it.contati) || 0; copies += c; if (c > 0) counted++;
+        omaggi += Number(it.omaggi) || 0;
         const a = toNum(it.atteso); if (a !== null) att += a;
         if (it.extra) extra++;
         const s = status(it); if (s === 'less' || s === 'more') diff++;
       });
-      return { n, counted, copies, att, extra, diff };
+      return { n, counted, copies, att, extra, diff, omaggi };
     }
     function renderGroups() {
       $('invGroups').innerHTML = GK.map((g) => {
@@ -5079,9 +5080,9 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       const list = inv.groups[g];
       const sm = $('invSummary');
       sm.innerHTML = list.length
-        ? `${esc(nameOf(g))}: ${s.counted} di ${s.n} titoli contati &middot; ${s.copies} copie${s.att ? ' su ' + s.att + ' attese' : ''}${s.diff ? ' &middot; <span class="text-amber-700">' + s.diff + ' con differenza</span>' : ''}${s.extra ? ' &middot; <span class="text-red-600">' + s.extra + ' non in elenco</span>' : ''}`
+        ? `${esc(nameOf(g))}: ${s.counted} di ${s.n} titoli contati &middot; ${s.copies} copie${s.att ? ' su ' + s.att + ' attese' : ''}${s.omaggi ? ' &middot; <span class="text-amber-700">' + s.omaggi + ' omaggi</span>' : ''}${s.diff ? ' &middot; <span class="text-amber-700">' + s.diff + ' con differenza</span>' : ''}${s.extra ? ' &middot; <span class="text-red-600">' + s.extra + ' non in elenco</span>' : ''}`
         : `${esc(nameOf(g))}: elenco vuoto. Importa il file Excel di questo gruppo.`;
-      const F = [['all', 'Tutti'], ['todo', 'Da contare'], ['counted', 'Contati'], ['diff', 'Differenze'], ['extra', 'Non in elenco']];
+      const F = [['all', 'Tutti'], ['todo', 'Da contare'], ['counted', 'Contati'], ['omaggi', 'Con omaggi'], ['diff', 'Differenze'], ['extra', 'Non in elenco']];
       $('invFilters').innerHTML = F.map(([k, l]) => `<button type="button" data-f="${k}" class="text-[11px] font-bold px-2.5 py-1.5 rounded-lg border ${filter === k ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200'}">${l}</button>`).join('');
       const f = queryTokens(query);
       const rows = [];
@@ -5089,6 +5090,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         const st = status(it), c = Number(it.contati) || 0;
         if (filter === 'todo' && c > 0) return;
         if (filter === 'counted' && c === 0) return;
+        if (filter === 'omaggi' && (Number(it.omaggi) || 0) === 0) return;
         if (filter === 'diff' && st !== 'less' && st !== 'more') return;
         if (filter === 'extra' && !it.extra) return;
         if (f.length && f[0] && !matchTokens(it, f)) return;
@@ -5098,16 +5100,25 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       const cls = { ok: 'border-emerald-300 bg-emerald-50', less: 'border-amber-300 bg-amber-50', more: 'border-red-300 bg-red-50', extra: 'border-red-300 bg-red-50', todo: 'border-slate-200' };
       $('invList').innerHTML = shown.map(({ it, i, st }) => {
         const att = toNum(it.atteso);
-        return `<div class="border ${cls[st]} rounded-xl p-2.5 flex items-center gap-2">
+        const om = Number(it.omaggi) || 0;
+        return `<div class="border ${cls[st]} rounded-xl p-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2">
           <div class="min-w-0 flex-grow">
             <div class="text-xs font-bold text-slate-900 break-words">${esc(it.titolo) || '<span class="text-slate-400">(senza titolo)</span>'}${it.extra ? ' <span class="text-[10px] font-bold text-red-600">non in elenco</span>' : ''}</div>
             <div class="text-[10px] font-mono-code text-slate-500">${codesLine(it) || '(codice mancante)'}</div>
           </div>
-          <div class="flex items-center gap-1 shrink-0">
-            <button type="button" data-i="${i}" data-d="-1" class="w-7 h-7 rounded-lg bg-slate-100 font-bold">-</button>
-            <span class="min-w-[2.75rem] text-center font-bold text-sm">${Number(it.contati) || 0}${att !== null ? ' / ' + att : ''}</span>
-            <button type="button" data-i="${i}" data-d="1" class="w-7 h-7 rounded-lg bg-slate-100 font-bold">+</button>
-            ${it.extra ? `<button type="button" data-i="${i}" data-d="x" class="w-7 h-7 rounded-lg text-red-500" title="Togli"><i class="fa-solid fa-xmark"></i></button>` : ''}
+          <div class="flex items-center gap-3 shrink-0">
+            <div class="flex items-center gap-1" title="Copie in omaggio">
+              <span class="text-[10px] font-bold text-amber-700 uppercase mr-0.5">Omaggi</span>
+              <button type="button" data-i="${i}" data-o="-1" class="w-7 h-7 rounded-lg bg-amber-100 text-amber-800 font-bold">-</button>
+              <span class="min-w-[1.75rem] text-center font-bold text-sm text-amber-900">${om}</span>
+              <button type="button" data-i="${i}" data-o="1" class="w-7 h-7 rounded-lg bg-amber-100 text-amber-800 font-bold">+</button>
+            </div>
+            <div class="flex items-center gap-1" title="Copie contate">
+              <button type="button" data-i="${i}" data-d="-1" class="w-7 h-7 rounded-lg bg-slate-100 font-bold">-</button>
+              <span class="min-w-[2.75rem] text-center font-bold text-sm">${Number(it.contati) || 0}${att !== null ? ' / ' + att : ''}</span>
+              <button type="button" data-i="${i}" data-d="1" class="w-7 h-7 rounded-lg bg-slate-100 font-bold">+</button>
+              ${it.extra ? `<button type="button" data-i="${i}" data-d="x" class="w-7 h-7 rounded-lg text-red-500" title="Togli"><i class="fa-solid fa-xmark"></i></button>` : ''}
+            </div>
           </div>
         </div>`;
       }).join('') + (rows.length > shown.length ? `<button type="button" data-more="1" class="w-full text-xs font-bold text-slate-600 py-2 border border-dashed border-slate-300 rounded-xl">Mostra altri (${rows.length - shown.length})</button>` : '')
@@ -5235,7 +5246,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         const m = [n.codice, n.isbn, n.ean].map((c) => oldIdx.get(canon(c))).find(Boolean);
         if (m) {
           kept += Number(m.contati) > 0 ? 1 : 0;
-          return Object.assign({}, n, { contati: Number(m.contati) || 0, ts: m.ts });
+          return Object.assign({}, n, { contati: Number(m.contati) || 0, omaggi: Number(m.omaggi) || 0, ts: m.ts });
         }
         added++;
         return n;
@@ -5475,16 +5486,16 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
     // ---------- esporta / backup / sincronizzazione ----------
     const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
     function exportAll() {
-      const sheetRows = (g) => inv.groups[g].map((it) => { const a = toNum(it.atteso), c = Number(it.contati) || 0; return { 'Codice': String(it.codice), 'ISBN': String(it.isbn || ''), 'EAN': String(it.ean || ''), 'Titolo': it.titolo, 'Attese': a === null ? '' : a, 'Contati': c, 'Differenza': a === null ? '' : c - a, 'Stato': it.extra ? 'Non in elenco' : a === null ? '' : c === a ? 'OK' : c < a ? 'Mancano' : 'In più' }; });
+      const sheetRows = (g) => inv.groups[g].map((it) => { const a = toNum(it.atteso), c = Number(it.contati) || 0, om = Number(it.omaggi) || 0; return { 'Codice': String(it.codice), 'ISBN': String(it.isbn || ''), 'EAN': String(it.ean || ''), 'Titolo': it.titolo, 'Attese': a === null ? '' : a, 'Contati': c, 'Omaggi': om, 'Differenza': a === null ? '' : c - a, 'Stato': it.extra ? 'Non in elenco' : a === null ? '' : c === a ? 'OK' : c < a ? 'Mancano' : 'In più' }; });
       if (typeof XLSX === 'undefined') {
-        const head = ['Gruppo', 'Codice', 'ISBN', 'EAN', 'Titolo', 'Attese', 'Contati', 'Differenza', 'Stato'];
+        const head = ['Gruppo', 'Codice', 'ISBN', 'EAN', 'Titolo', 'Attese', 'Contati', 'Omaggi', 'Differenza', 'Stato'];
         let csv = '\uFEFF' + head.join(';') + '\n';
-        GK.forEach((g) => sheetRows(g).forEach((r) => { csv += [`"${nameOf(g)}"`, `="${r.Codice}"`, `="${r.ISBN}"`, `="${r.EAN}"`, `"${String(r.Titolo).replace(/"/g, '""')}"`, r.Attese, r.Contati, r.Differenza, r.Stato].join(';') + '\n'; }));
+        GK.forEach((g) => sheetRows(g).forEach((r) => { csv += [`"${nameOf(g)}"`, `="${r.Codice}"`, `="${r.ISBN}"`, `="${r.EAN}"`, `"${String(r.Titolo).replace(/"/g, '""')}"`, r.Attese, r.Contati, r.Omaggi, r.Differenza, r.Stato].join(';') + '\n'; }));
         const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })); a.download = `Inventario_${today()}.csv`; a.click();
         return;
       }
       const wb = XLSX.utils.book_new();
-      GK.forEach((g) => { const ws = XLSX.utils.json_to_sheet(sheetRows(g)); ws['!cols'] = [{ wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 50 }, { wch: 9 }, { wch: 9 }, { wch: 11 }, { wch: 14 }]; XLSX.utils.book_append_sheet(wb, ws, nameOf(g).replace(/[\\/?*\[\]:]/g, ' ').slice(0, 30)); });
+      GK.forEach((g) => { const ws = XLSX.utils.json_to_sheet(sheetRows(g)); ws['!cols'] = [{ wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 50 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 11 }, { wch: 14 }]; XLSX.utils.book_append_sheet(wb, ws, nameOf(g).replace(/[\\/?*\[\]:]/g, ' ').slice(0, 30)); });
       XLSX.writeFile(wb, `Inventario_${today()}.xlsx`);
       window.showToast('Inventario esportato in Excel.', 'Esportazione');
     }
@@ -5546,7 +5557,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       const out = [];
       GK.forEach((g) => {
         out.push({ tipo: 'meta', gruppo: g, nomeGruppo: nameOf(g), file: inv.files[g] || '' });
-        inv.groups[g].forEach((it) => out.push({ tipo: 'libro', gruppo: g, codice: it.codice, isbn: it.isbn || '', ean: it.ean || '', titolo: it.titolo || '', atteso: (it.atteso === null || it.atteso === undefined) ? '' : it.atteso, contati: Number(it.contati) || 0, extra: it.extra ? '1' : '' }));
+        inv.groups[g].forEach((it) => out.push({ tipo: 'libro', gruppo: g, codice: it.codice, isbn: it.isbn || '', ean: it.ean || '', titolo: it.titolo || '', atteso: (it.atteso === null || it.atteso === undefined) ? '' : it.atteso, contati: Number(it.contati) || 0, omaggi: Number(it.omaggi) || 0, extra: it.extra ? '1' : '' }));
       });
       return out;
     };
@@ -5556,9 +5567,9 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
       rows.forEach((r) => {
         const g = r.gruppo === 'B' ? 'B' : 'A';
         if (r.tipo === 'meta') { if (r.nomeGruppo) names[g] = r.nomeGruppo; files[g] = r.file || ''; }
-        else if (r.tipo === 'libro') groups[g].push({ codice: String(r.codice || ''), isbn: String(r.isbn || ''), ean: String(r.ean || ''), titolo: String(r.titolo || ''), atteso: toNum(r.atteso), contati: Number(r.contati) || 0, extra: r.extra === '1' || r.extra === true || r.extra === 'true' });
+        else if (r.tipo === 'libro') groups[g].push({ codice: String(r.codice || ''), isbn: String(r.isbn || ''), ean: String(r.ean || ''), titolo: String(r.titolo || ''), atteso: toNum(r.atteso), contati: Number(r.contati) || 0, omaggi: Number(r.omaggi) || 0, extra: r.extra === '1' || r.extra === true || r.extra === 'true' });
       });
-      const sig = (arr) => JSON.stringify(arr.map((it) => [String(it.codice), String(it.isbn || ''), String(it.ean || ''), String(it.titolo || ''), toNum(it.atteso), Number(it.contati) || 0, !!it.extra]));
+      const sig = (arr) => JSON.stringify(arr.map((it) => [String(it.codice), String(it.isbn || ''), String(it.ean || ''), String(it.titolo || ''), toNum(it.atteso), Number(it.contati) || 0, Number(it.omaggi) || 0, !!it.extra]));
       const same = GK.every((g) => sig(groups[g]) === sig(inv.groups[g]));
       Object.assign(inv.names, names); Object.assign(inv.files, files);
       if (same) { save(false); render(); return; }
@@ -5762,8 +5773,14 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         if (e.target.closest && e.target.closest('button[data-more]')) { limit += 200; render(); return; }
         const b = e.target.closest ? e.target.closest('button[data-i]') : null;
         if (!b) return;
-        const it = inv.groups[inv.active][Number(b.getAttribute('data-i'))], d = b.getAttribute('data-d');
+        const it = inv.groups[inv.active][Number(b.getAttribute('data-i'))];
         if (!it) return;
+        if (b.hasAttribute('data-o')) {
+          it.omaggi = Math.max(0, (Number(it.omaggi) || 0) + Number(b.getAttribute('data-o')));
+          it.ts = Date.now(); afterCount(); save(); render();
+          return;
+        }
+        const d = b.getAttribute('data-d');
         if (d === 'x') { inv.groups[inv.active].splice(Number(b.getAttribute('data-i')), 1); buildIdx(inv.active); }
         else { it.contati = Math.max(0, (Number(it.contati) || 0) + Number(d)); it.ts = Date.now(); afterCount(); }
         save(); render();
@@ -5825,7 +5842,7 @@ ${chunks.map((c, i) => pageHtml(c, nums[i], total)).join('\n')}
         window.showConfirmModal('Azzerare i conteggi?', `I conteggi di "${nameOf(inv.active)}" tornano a zero e i libri non in elenco vengono tolti. Prima viene salvato un backup.`, () => {
           snapshot(`Prima di azzerare ${nameOf(inv.active)}`, false);
           inv.groups[inv.active] = inv.groups[inv.active].filter((it) => !it.extra);
-          inv.groups[inv.active].forEach((it) => { it.contati = 0; });
+          inv.groups[inv.active].forEach((it) => { it.contati = 0; it.omaggi = 0; });
           buildIdx(inv.active); save(); render(); say('Conteggi azzerati (backup salvato).', true);
         });
       });
